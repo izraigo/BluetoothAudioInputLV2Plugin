@@ -1,0 +1,15 @@
+[Unit]
+Description=Bluetooth A2DP Audio Receiver Daemon (Shared Memory Ring Buffer for PiPedal)
+After=bluetooth.service bluealsa.service
+Wants=bluetooth.service bluealsa.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/bt-audio-daemon --source alsa --device auto --shm-name /bt_audio_input_shm --rate 48000 --channels 2 --capacity 16384 --period 256 --stats-interval 30
+Restart=always
+RestartSec=2
+UMask=0000
+SupplementaryGroups=audio bluetooth
+
+[Install]
+WantedBy=multi-user.target

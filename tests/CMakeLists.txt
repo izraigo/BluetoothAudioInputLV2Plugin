@@ -1,0 +1,5 @@
+add_executable(shm_ring_buffer_test shm_ring_buffer_test.cpp)
+target_link_libraries(shm_ring_buffer_test PRIVATE btai_common)
+target_compile_options(shm_ring_buffer_test PRIVATE -Wall -Wextra -Wpedantic)
+
+add_test(NAME shm_ring_buffer_test COMMAND shm_ring_buffer_test)

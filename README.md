@@ -2,22 +2,22 @@
 
 Приём Bluetooth-аудио (A2DP Sink) на Raspberry Pi 5 в lock-free кольцевой буфер в общей памяти (POSIX SHM) для последующего чтения из LV2-плагина в **PiPedal**.
 
-## Архитектура (Этап 1: приём Bluetooth + SHM ring buffer)
+## Архитектура
 
 ```
 Phone (Bluetooth A2DP)
    │
    ▼
-BlueZ + BlueALSA (bluealsa -p a2dp-sink)
+BlueZ + BlueALSA (bluealsa -S -p a2dp-sink)
    │  ALSA plug (pcm.btai_in: авто-конвертация S16_LE / 44.1 kHz -> 48 kHz float32 stereo)
    ▼
 bt-audio-daemon (C++20)
    │  lock-free SPSC write_interleaved()
    ▼
 POSIX Shared Memory (/dev/shm/bt_audio_input_shm, 0666)
-   │  lock-free SPSC read_planar_stereo() / read_interleaved()
+   │  lock-free SPSC batch read + PI-компенсация дрифта + fade-in/fade-out
    ▼
-btai-shm-monitor (диагностика/WAV)  --->  [Этап 2: BluetoothAudioInput.lv2 в PiPedal]
+BluetoothAudioInput.lv2 (PiPedal: Stereo In + Stereo Out, ручка BT Level)
 ```
 
 ### Почему BlueALSA, а не PipeWire/PulseAudio?
@@ -32,9 +32,10 @@ btai-shm-monitor (диагностика/WAV)  --->  [Этап 2: BluetoothAudio
 - `daemon/` — демон `bt-audio-daemon` с бэкендами:
   - `alsa` — захват из BlueALSA (`btai_in` / автопоиск A2DP PCM) с автопереподключением при подключении/отключении телефона и таймаутом ожидания на паузе.
   - `tone` — кроссплатформенный генератор стерео-синуса (работает на macOS и Linux для отладки без Bluetooth).
+- `plugin/` — LV2-плагин `BluetoothAudioInput.lv2` для PiPedal (`lv2:GeneratorPlugin`, `In L / In R -> Out L / Out R`, ручка `BT Level` от `-INF` до `+12 dB`, встроенная PI-компенсация дрифта часов ±0.15% и плавный fade-in/fade-out 5 мс).
 - `tools/shm_monitor.cpp` — утилита `btai-shm-monitor` для проверки статуса буфера (`--inspect`), реального чтения с RMS/Peak-индикаторами (`--drain`) и записи потока из SHM в WAV (`--wav`).
 - `deploy/` — готовый скрипт и systemd-юниты для Raspberry Pi 5.
-- `tests/` — модульные тесты SPSC ring buffer (включая многопоточный стресс-тест и реальный POSIX `shm_open`).
+- `tests/` — модульные тесты SPSC ring buffer и DSP-движка `BtAudioEngine`.
 
 ## Локальная сборка и тест (macOS / Linux)
 
@@ -79,5 +80,9 @@ btai-shm-monitor --drain
 btai-shm-monitor --wav /tmp/bt_test.wav --seconds 5
 ```
 
-## Следующий этап
-- Реализация LV2-плагина `BluetoothAudioInput.lv2` (RT-safe чтение через `read_planar_stereo`, jitter-buffer prefill, плавный fade-in/fade-out при подключении/паузе/underrun, регулятор Gain/Mute и метаданные `.ttl` для PiPedal).
+## Использование в PiPedal
+
+После установки скрипт помещает бандл в `/usr/local/lib/lv2/BluetoothAudioInput.lv2` и перезапускает `pipedald`.
+
+1. В веб-интерфейсе PiPedal добавьте плагин **Bluetooth Audio Input** (раздел **Generators**, как у *TooB File Player*) в конец цепи педалборда.
+2. Гитарный сигнал проходит сквозь плагин `1:1`, а звук с Bluetooth подмешивается поверх регулятором **BT Level** (`-INF` .. `+12 dB`).

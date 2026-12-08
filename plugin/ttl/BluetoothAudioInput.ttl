@@ -1,0 +1,75 @@
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix mod:   <http://moddevices.com/ns/mod#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix units: <http://lv2plug.in/ns/extensions/units#> .
+
+<https://github.com/izraigo/BluetoothAudioInputLV2Plugin#author>
+    a foaf:Person ;
+    foaf:name "izraigo" ;
+    foaf:homepage <https://github.com/izraigo/BluetoothAudioInputLV2Plugin> .
+
+<https://github.com/izraigo/BluetoothAudioInputLV2Plugin#bt-audio-input>
+    a lv2:Plugin ,
+        lv2:GeneratorPlugin ;
+    doap:name "Bluetooth Audio Input" ;
+    doap:maintainer <https://github.com/izraigo/BluetoothAudioInputLV2Plugin#author> ;
+    doap:license <http://opensource.org/licenses/MIT> ;
+    lv2:minorVersion 1 ;
+    lv2:microVersion 0 ;
+    mod:brand "BT Audio" ;
+    mod:label "Bluetooth In" ;
+    lv2:optionalFeature lv2:hardRTCapable ;
+    rdfs:comment """
+Mixes incoming Bluetooth A2DP stereo audio from bt-audio-daemon (/dev/shm/bt_audio_input_shm)
+with the stereo pedalboard signal. Guitar input passes through at unity gain while Bluetooth
+audio is mixed on top with automatic clock-drift compensation and click-free fade-in/fade-out.
+""" ;
+
+    lv2:port
+    [
+        a lv2:AudioPort ,
+            lv2:InputPort ;
+        lv2:index 0 ;
+        lv2:symbol "inl" ;
+        lv2:name "In L"
+    ] ,
+    [
+        a lv2:AudioPort ,
+            lv2:InputPort ;
+        lv2:index 1 ;
+        lv2:symbol "inr" ;
+        lv2:name "In R"
+    ] ,
+    [
+        a lv2:AudioPort ,
+            lv2:OutputPort ;
+        lv2:index 2 ;
+        lv2:symbol "outl" ;
+        lv2:name "Out L"
+    ] ,
+    [
+        a lv2:AudioPort ,
+            lv2:OutputPort ;
+        lv2:index 3 ;
+        lv2:symbol "outr" ;
+        lv2:name "Out R"
+    ] ,
+    [
+        a lv2:InputPort ,
+            lv2:ControlPort ;
+        lv2:index 4 ;
+        lv2:symbol "bt_level" ;
+        lv2:name "BT Level" ;
+        rdfs:comment "Volume of the incoming Bluetooth audio stream." ;
+        lv2:default 0.0 ;
+        lv2:minimum -40.0 ;
+        lv2:maximum 12.0 ;
+        units:unit units:db ;
+        lv2:scalePoint [
+            rdfs:label "-INF" ;
+            rdf:value -40.0
+        ]
+    ] .

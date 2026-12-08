@@ -9,6 +9,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(BTAI_BUILD_PLUGIN "Build BluetoothAudioInput.lv2 plugin" ON)
 option(BTAI_BUILD_TESTS "Build unit tests" ON)
 option(BTAI_BUILD_TOOLS "Build diagnostic CLI tools" ON)
 option(BTAI_ENABLE_ALSA "Enable Linux ALSA/BlueALSA capture backend when available" ON)
@@ -27,6 +28,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 add_subdirectory(daemon)
+
+if(BTAI_BUILD_PLUGIN)
+    add_subdirectory(plugin)
+endif()
 
 if(BTAI_BUILD_TOOLS)
     add_subdirectory(tools)

@@ -22,7 +22,7 @@ if dpkg -l 2>/dev/null | grep -qE '^ii\s+(libspa-0\.2-bluetooth|pulseaudio-modul
     echo "Continuing setup..."
 fi
 
-echo "=== [2/6] Installing BlueALSA and build dependencies ==="
+echo "=== [2/6] Installing BlueALSA, LV2, and build dependencies ==="
 apt-get update
 apt-get install -y \
     bluez \
@@ -30,6 +30,8 @@ apt-get install -y \
     bluez-alsa-utils \
     libasound2-plugin-bluez \
     libasound2-dev \
+    lv2-dev \
+    pkg-config \
     cmake \
     build-essential
 
@@ -89,7 +91,7 @@ text = set_key(text, "Policy", "AutoEnable", "true")
 conf_path.write_text(text)
 PYEOF
 
-echo "=== [6/6] Building and installing bt-audio-daemon & systemd units ==="
+echo "=== [6/6] Building and installing bt-audio-daemon, LV2 plugin & systemd units ==="
 BUILD_DIR="${REPO_ROOT}/build"
 cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
 cmake --build "${BUILD_DIR}" -j"$(nproc)"
@@ -107,9 +109,15 @@ systemctl enable --now bt-agent.service
 systemctl enable --now bt-audio-daemon.service
 systemctl restart bt-audio-daemon.service
 
+# Restart PiPedal if installed so it rescans /usr/local/lib/lv2/BluetoothAudioInput.lv2
+if systemctl is-active --quiet pipedald.service; then
+    echo "Restarting pipedald.service to scan BluetoothAudioInput.lv2..."
+    systemctl restart pipedald.service
+fi
+
 echo ""
 echo "Setup complete!"
+echo "Installed LV2 bundle: /usr/local/lib/lv2/BluetoothAudioInput.lv2"
 echo "Check service status:"
-echo "  systemctl status bluealsa bt-audio-daemon bt-agent"
-echo "Pair your phone to this Raspberry Pi, start playing audio, and verify with:"
-echo "  btai-shm-monitor --drain"
+echo "  systemctl status bluealsa bt-audio-daemon bt-agent pipedald"
+echo "In PiPedal UI, add 'Bluetooth Audio Input' (under Generators) to your pedalboard."

@@ -1,5 +1,10 @@
 add_executable(shm_ring_buffer_test shm_ring_buffer_test.cpp)
 target_link_libraries(shm_ring_buffer_test PRIVATE btai_common)
 target_compile_options(shm_ring_buffer_test PRIVATE -Wall -Wextra -Wpedantic)
-
 add_test(NAME shm_ring_buffer_test COMMAND shm_ring_buffer_test)
+
+add_executable(bt_audio_engine_test bt_audio_engine_test.cpp)
+target_link_libraries(bt_audio_engine_test PRIVATE btai_common)
+target_include_directories(bt_audio_engine_test PRIVATE ${CMAKE_SOURCE_DIR}/plugin/src)
+target_compile_options(bt_audio_engine_test PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME bt_audio_engine_test COMMAND bt_audio_engine_test)

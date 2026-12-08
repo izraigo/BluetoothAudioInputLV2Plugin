@@ -9,6 +9,10 @@ ExecStartPre=/usr/bin/bluetoothctl power on
 ExecStartPre=/usr/bin/bluetoothctl discoverable on
 ExecStartPre=/usr/bin/bluetoothctl pairable on
 ExecStart=/usr/bin/bt-agent --capability=NoInputNoOutput
+# bt-agent ignores SIGTERM (treats it as reload), causing 90s hangs on stop/reboot;
+# SIGINT terminates it cleanly and immediately.
+KillSignal=SIGINT
+TimeoutStopSec=3s
 Restart=always
 RestartSec=3
 

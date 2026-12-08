@@ -36,7 +36,7 @@ BluetoothAudioInput.lv2 (PiPedal: Stereo In + Stereo Out, BT Level control)
   - `tone` — cross-platform stereo sine wave generator (works on macOS and Linux for testing without Bluetooth).
 - `plugin/` — `BluetoothAudioInput.lv2` plugin for PiPedal (`lv2:GeneratorPlugin`, `In L / In R -> Out L / Out R`, `BT Level` control from `-INF` to `+12 dB`, built-in PI clock-drift compensation ±0.15%, and click-free 5 ms fade-in/fade-out).
 - `tools/shm_monitor.cpp` — `btai-shm-monitor` CLI diagnostic tool to inspect SHM state (`--inspect`), monitor live RMS/Peak levels (`--drain`), or record audio from SHM to a 32-bit float WAV file (`--wav`).
-- `deploy/` — automated Raspberry Pi 5 setup script, ALSA drop-in, and systemd units.
+- `deploy/` — automated Raspberry Pi 5 setup script, ALSA drop-in, systemd units, and Bluetooth visibility control scripts (`btai-lock`, `btai-pair`).
 - `tests/` — unit tests for the lock-free SPSC ring buffer and the `BtAudioEngine` DSP engine (including long-duration clock-drift and cross-rate resampling simulations).
 
 ## Local Build & Test (macOS / Linux)
@@ -66,11 +66,25 @@ chmod +x deploy/setup-pi5-bluetooth.sh
 sudo ./deploy/setup-pi5-bluetooth.sh
 ```
 
-The script installs BlueALSA and LV2 development dependencies, masks `bluealsa-aplay.service` so it does not compete for the A2DP stream, builds and tests the project, installs `bt-audio-daemon`, `btai-shm-monitor`, and `/usr/local/lib/lv2/BluetoothAudioInput.lv2`, starts the systemd services, and restarts `pipedald`.
+The script installs BlueALSA and LV2 development dependencies, masks `bluealsa-aplay.service` so it does not compete for the A2DP stream, builds and tests the project, installs `bt-audio-daemon`, `btai-shm-monitor`, `btai-lock`, `btai-pair`, and `/usr/local/lib/lv2/BluetoothAudioInput.lv2`, enables open pairing (`bt-agent.service`) for easy initial setup, starts the systemd services, and restarts `pipedald`.
+
+### Pairing & Security
+
+Right after installation, Bluetooth is **open and discoverable** so you can immediately pair your phone. Once paired, lock it down so nearby devices cannot see or pair with your Raspberry Pi (already paired devices continue reconnecting automatically, including after reboot):
+
+- **Lock Bluetooth visibility and pairing** (disables `bt-agent.service`, trusts paired devices, sets `discoverable off` / `pairable off`):
+  ```bash
+  sudo btai-lock
+  ```
+- **Temporarily open pairing for 60 seconds** (to add another phone, then auto-trust and auto-lock):
+  ```bash
+  sudo btai-pair        # 60 seconds (press Ctrl+C once paired to lock immediately)
+  sudo btai-pair 120    # custom window (5..600 seconds)
+  ```
 
 ### Quick Verification
 
-1. Pair your phone to the Raspberry Pi via Bluetooth (`bt-agent.service` accepts headless pairing with `NoInputNoOutput`).
+1. Pair your phone to the Raspberry Pi via Bluetooth (and optionally run `sudo btai-lock` once paired).
 2. Start playing audio on your phone.
 3. Optionally verify the SHM stream from the terminal:
 

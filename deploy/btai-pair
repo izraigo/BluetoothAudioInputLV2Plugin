@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Temporarily enables Bluetooth discoverable & pairable mode with a headless
+# NoInputNoOutput agent for DURATION seconds (default: 60), then automatically
+# trusts paired devices and locks visibility/pairing back down.
+#
+# Usage: sudo btai-pair [seconds]
+
+if [[ $EUID -ne 0 ]]; then
+    echo "Please run as root: sudo $0 [seconds]"
+    exit 1
+fi
+
+DURATION="${1:-60}"
+if ! [[ "${DURATION}" =~ ^[0-9]+$ ]] || (( DURATION < 5 || DURATION > 600 )); then
+    echo "Usage: sudo $0 [seconds]  (5..600, default: 60)"
+    exit 1
+fi
+
+AGENT_PID=""
+
+btctl() {
+    timeout 5 bluetoothctl "$@" </dev/null
+}
+
+trust_all_paired() {
+    local macs
+    macs="$(btctl devices Paired 2>/dev/null | awk '/^Device / {print $2}' || true)"
+    if [[ -z "${macs}" ]]; then
+        macs="$(btctl paired-devices 2>/dev/null | awk '/^Device / {print $2}' || true)"
+    fi
+    if [[ -n "${macs}" ]]; then
+        while IFS= read -r mac; do
+            [[ -n "${mac}" ]] && btctl trust "${mac}" >/dev/null 2>&1 || true
+        done <<< "${macs}"
+    fi
+}
+
+cleanup() {
+    echo ""
+    echo "[btai-pair] Closing pairing mode and locking Bluetooth..."
+    if [[ -n "${AGENT_PID}" ]]; then
+        # bt-agent ignores SIGTERM; send SIGINT (with SIGKILL fallback) for instant exit.
+        kill -INT "${AGENT_PID}" 2>/dev/null || true
+        sleep 0.2
+        kill -9 "${AGENT_PID}" 2>/dev/null || true
+        wait "${AGENT_PID}" 2>/dev/null || true
+    fi
+    trust_all_paired
+    btctl discoverable off >/dev/null 2>&1 || true
+    btctl pairable off >/dev/null 2>&1 || true
+
+    echo "[btai-pair] Bluetooth locked (discoverable=off, pairable=off)."
+    echo "[btai-pair] Paired devices:"
+    btctl devices Paired 2>/dev/null || btctl paired-devices 2>/dev/null || true
+}
+
+trap cleanup EXIT INT TERM
+
+# Disable any permanent open pairing service so the Pi stays locked after this window and across reboots.
+systemctl disable bt-agent.service 2>/dev/null || true
+systemctl kill -s SIGINT bt-agent.service 2>/dev/null || true
+pkill -INT -x bt-agent 2>/dev/null || true
+sleep 0.2
+pkill -9 -x bt-agent 2>/dev/null || true
+systemctl stop bt-agent.service 2>/dev/null || true
+
+btctl power on >/dev/null
+btctl pairable on >/dev/null
+btctl discoverable on >/dev/null
+
+bt-agent --capability=NoInputNoOutput >/dev/null 2>&1 &
+AGENT_PID=$!
+
+BT_NAME="$(btctl show 2>/dev/null | awk -F': ' '/Alias:/ {print $2; exit}')"
+echo "[btai-pair] Bluetooth is now VISIBLE & PAIRABLE as '${BT_NAME:-$(hostname)}' for ${DURATION}s."
+echo "[btai-pair] Pair your phone now. Press Ctrl+C once paired to lock immediately."
+
+for (( remaining = DURATION; remaining > 0; remaining-- )); do
+    printf "\r[btai-pair] Time remaining: %3ds  " "${remaining}"
+    sleep 1
+done
+printf "\n"

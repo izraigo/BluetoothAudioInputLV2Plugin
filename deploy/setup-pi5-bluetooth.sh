@@ -100,12 +100,15 @@ cmake --install "${BUILD_DIR}" --prefix /usr/local
 
 cp "${SCRIPT_DIR}/bt-audio-daemon.service" /etc/systemd/system/bt-audio-daemon.service
 cp "${SCRIPT_DIR}/bt-agent.service" /etc/systemd/system/bt-agent.service
+install -m 0755 "${SCRIPT_DIR}/btai-pair" /usr/local/bin/btai-pair
+install -m 0755 "${SCRIPT_DIR}/btai-lock" /usr/local/bin/btai-lock
 
 systemctl daemon-reload
 systemctl enable --now bluetooth.service
 systemctl enable --now bluealsa.service
 systemctl restart bluealsa.service
 systemctl enable --now bt-agent.service
+systemctl restart bt-agent.service
 systemctl enable --now bt-audio-daemon.service
 systemctl restart bt-audio-daemon.service
 
@@ -120,4 +123,10 @@ echo "Setup complete!"
 echo "Installed LV2 bundle: /usr/local/lib/lv2/BluetoothAudioInput.lv2"
 echo "Check service status:"
 echo "  systemctl status bluealsa bt-audio-daemon bt-agent pipedald"
+echo ""
+echo "Bluetooth is currently OPEN for initial pairing."
+echo "Once your phone is paired, lock visibility/pairing permanently with:"
+echo "  sudo btai-lock"
+echo "Later, to pair another device for 60 seconds (auto-locks afterward):"
+echo "  sudo btai-pair"
 echo "In PiPedal UI, add 'Bluetooth Audio Input' (under Generators) to your pedalboard."

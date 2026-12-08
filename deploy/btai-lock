@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Immediately disables Bluetooth visibility and pairing on Raspberry Pi 5.
+# Already paired & trusted devices continue reconnecting automatically.
+#
+# Usage: sudo btai-lock
+
+if [[ $EUID -ne 0 ]]; then
+    echo "Please run as root: sudo $0"
+    exit 1
+fi
+
+btctl() {
+    timeout 5 bluetoothctl "$@" </dev/null
+}
+
+# Stop and disable always-on pairing agent without hitting bt-agent's 90s SIGTERM bug.
+systemctl disable bt-agent.service 2>/dev/null || true
+systemctl kill -s SIGINT bt-agent.service 2>/dev/null || true
+pkill -INT -x bt-agent 2>/dev/null || true
+sleep 0.2
+pkill -9 -x bt-agent 2>/dev/null || true
+systemctl stop bt-agent.service 2>/dev/null || true
+
+# Ensure all currently paired devices are marked trusted so they keep reconnecting.
+PAIRED_MACS="$(btctl devices Paired 2>/dev/null | awk '/^Device / {print $2}' || true)"
+if [[ -z "${PAIRED_MACS}" ]]; then
+    PAIRED_MACS="$(btctl paired-devices 2>/dev/null | awk '/^Device / {print $2}' || true)"
+fi
+if [[ -n "${PAIRED_MACS}" ]]; then
+    while IFS= read -r mac; do
+        [[ -n "${mac}" ]] && btctl trust "${mac}" >/dev/null 2>&1 || true
+    done <<< "${PAIRED_MACS}"
+fi
+
+btctl discoverable off >/dev/null 2>&1 || true
+btctl pairable off >/dev/null 2>&1 || true
+
+echo "[btai-lock] Bluetooth locked."
+btctl show 2>/dev/null | grep -E 'Name:|Alias:|Powered:|Discoverable:|Pairable:' || true
+echo "[btai-lock] Paired devices:"
+btctl devices Paired 2>/dev/null || btctl paired-devices 2>/dev/null || true

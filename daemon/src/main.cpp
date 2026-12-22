@@ -37,7 +37,7 @@ struct DaemonConfig {
     uint32_t period_frames{256};
     double tone_freq_hz{440.0};
     float tone_gain{0.25f};
-    uint32_t reconnect_ms{500};
+    uint32_t reconnect_ms{2000};
     uint32_t stats_interval_sec{5};
     bool unlink_on_exit{false};
 };
@@ -69,7 +69,7 @@ void print_usage(const char* argv0) {
         << "  --period <frames>        Capture period in frames (default: 256)\n"
         << "  --tone-freq <hz>         Test tone base frequency (default: 440.0)\n"
         << "  --tone-gain <0..1>       Test tone gain (default: 0.25)\n"
-        << "  --reconnect-ms <ms>      Retry delay when waiting for Bluetooth (default: 500)\n"
+        << "  --reconnect-ms <ms>      Fallback retry delay when waiting for Bluetooth (default: 2000)\n"
         << "  --stats-interval <sec>   Periodic stats log interval, 0=off (default: 5)\n"
         << "  --unlink-on-exit         Remove /dev/shm segment on clean exit (default: keep)\n"
         << "  -h, --help               Show this help\n";
@@ -169,9 +169,28 @@ void sleep_interruptible(uint32_t total_ms, btai::ShmRingBuffer& ring) {
     }
 }
 
+void wait_for_reconnect(btai::AudioSource& source, btai::ShmRingBuffer& ring, uint32_t fallback_ms) {
+    // Prefer passive event-driven wait (e.g. BlueALSA D-Bus InterfacesAdded) so we do
+    // 0 ALSA calls and 0 journald logs while no Bluetooth device is connected.
+    while (!g_stop_requested.load(std::memory_order_acquire)) {
+        ring.touch_producer_heartbeat();
+        const auto wait_res = source.wait_for_available(250);
+        if (wait_res == btai::WaitResult::ReadyToRetry) {
+            return;
+        }
+        if (wait_res == btai::WaitResult::NotSupported) {
+            sleep_interruptible(fallback_ms, ring);
+            return;
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    // Flush stdout lines immediately so systemd/journald shows connect/disconnect logs in real time.
+    std::cout << std::unitbuf;
+
     DaemonConfig cfg;
     try {
         if (!parse_args(argc, argv, cfg)) {
@@ -225,19 +244,26 @@ int main(int argc, char** argv) {
                 logged_waiting = true;
                 last_open_error = open_err;
             }
-            sleep_interruptible(cfg.reconnect_ms, ring);
+            wait_for_reconnect(*source, ring, cfg.reconnect_ms);
             continue;
         }
 
         logged_waiting = false;
         last_open_error.clear();
 
+        const uint32_t stream_rate = source->active_sample_rate();
+        const uint32_t stream_period = std::max(cfg.period_frames, source->active_period_frames());
+        capture_buf.resize(static_cast<std::size_t>(stream_period) * cfg.channels);
+
+        ring.set_sample_rate(stream_rate);
         ring.bump_producer_epoch();
         ring.set_producer_state(btai::ProducerState::Streaming);
         ring.touch_producer_heartbeat();
 
         std::cout << "[bt-audio-daemon] Streaming from " << source->description()
-                  << " (epoch=" << ring.header()->producer_epoch.load(std::memory_order_relaxed)
+                  << " at " << stream_rate << " Hz (period=" << stream_period
+                  << " frames, epoch="
+                  << ring.header()->producer_epoch.load(std::memory_order_relaxed)
                   << ")\n";
 
         auto last_stats_time = std::chrono::steady_clock::now();
@@ -245,7 +271,7 @@ int main(int argc, char** argv) {
         uint64_t stats_dropped_frames = 0;
 
         while (!g_stop_requested.load(std::memory_order_acquire)) {
-            const auto status = source->read_frames(capture_buf.data(), cfg.period_frames);
+            const auto status = source->read_frames(capture_buf.data(), stream_period);
             ring.touch_producer_heartbeat();
 
             if (status.kind == btai::ReadStatus::Kind::Ok) {

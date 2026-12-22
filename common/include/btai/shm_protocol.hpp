@@ -63,7 +63,7 @@ struct alignas(kCacheLineSize) ShmRingBufferHeader {
     // --- Cache line 0: immutable format metadata & lifecycle ---
     std::atomic<uint32_t> magic{0};
     uint32_t version{kShmVersion};
-    uint32_t sample_rate{kDefaultSampleRate};
+    std::atomic<uint32_t> sample_rate{kDefaultSampleRate};
     uint32_t channels{kDefaultChannels};
     uint32_t capacity_frames{kDefaultCapacityFrames};
     uint32_t capacity_mask{kDefaultCapacityFrames - 1u};

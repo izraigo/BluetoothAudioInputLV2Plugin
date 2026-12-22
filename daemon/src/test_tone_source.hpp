@@ -13,6 +13,8 @@ public:
     TestToneSource(double freq_hz, float gain);
 
     std::string description() const override;
+    uint32_t active_sample_rate() const noexcept override { return sample_rate_; }
+    uint32_t active_period_frames() const noexcept override { return period_frames_; }
     bool open(uint32_t sample_rate,
               uint32_t channels,
               uint32_t period_frames,

@@ -105,7 +105,7 @@ public:
         }
 
         const auto* hdr = ring->header();
-        const double src_rate = static_cast<double>(hdr->sample_rate);
+        const double src_rate = static_cast<double>(ring->sample_rate());
         const std::size_t target_fill = target_fill_frames(src_rate);
         const std::size_t max_fill = max_fill_frames(src_rate, hdr->capacity_frames);
 
@@ -249,13 +249,14 @@ private:
     static constexpr std::size_t kStageCapacityFrames = 256;
 
     static std::size_t target_fill_frames(double src_rate) noexcept {
-        // ~40 ms target jitter buffer (1920 frames @ 48 kHz): safe for Bluetooth A2DP bursts
-        // while keeping latency low and responsive.
-        return static_cast<std::size_t>(std::max(256.0, 0.040 * src_rate));
+        // ~120 ms target jitter buffer (~5292 frames @ 44.1 kHz): phones batch Bluetooth A2DP
+        // packets in 40-80 ms radio bursts for power saving. 120 ms absorbs burst jitter cleanly
+        // with zero underruns while guitar passthrough remains 0 ms latency.
+        return static_cast<std::size_t>(std::max(256.0, 0.120 * src_rate));
     }
 
     static std::size_t max_fill_frames(double src_rate, uint32_t ring_capacity) noexcept {
-        const std::size_t desired_max = static_cast<std::size_t>(0.160 * src_rate);
+        const std::size_t desired_max = static_cast<std::size_t>(0.280 * src_rate);
         const std::size_t cap_limit = (ring_capacity > 512u) ? (ring_capacity * 3u) / 4u : ring_capacity;
         return std::min(desired_max, cap_limit);
     }
@@ -279,8 +280,8 @@ private:
             -1.0,
             1.0);
 
-        // Smooth out Bluetooth packet burstiness (~0.5 s time constant).
-        const double alpha = 1.0 - std::exp(-dt / 0.50);
+        // Smooth out Bluetooth packet burstiness (~1.0 s time constant).
+        const double alpha = 1.0 - std::exp(-dt / 1.0);
         filtered_err_ += alpha * (raw_err - filtered_err_);
 
         // Slow PI controller tracks steady crystal frequency offset without audible pitch wobble.

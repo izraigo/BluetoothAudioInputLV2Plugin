@@ -12,11 +12,11 @@ namespace btai {
 namespace {
 
 #ifdef BTAI_HAVE_ALSA
-// Suppress repetitive ALSA stderr messages when polling for a disconnected Bluetooth device.
+// Suppress repetitive ALSA stderr messages when opening/closing capture streams.
 void silent_alsa_error_handler(const char*, int, const char*, int, const char*, ...) {}
 
 // Scans ALSA PCM hints for any currently active BlueALSA A2DP capture PCM
-// (useful as a fallback when wildcard 00:00:00:00:00:00 or /etc/asound.conf isn't configured).
+// (fallback when /etc/alsa/conf.d/99-btai-bluealsa.conf is not installed).
 std::vector<std::string> discover_bluealsa_a2dp_pcms() {
     std::vector<std::string> found;
     void** hints = nullptr;
@@ -36,7 +36,6 @@ std::vector<std::string> discover_bluealsa_a2dp_pcms() {
                                   pcm_name.find("profile=a2dp") != std::string::npos);
 
             if (is_capture && is_bluealsa && is_a2dp) {
-                // Wrap in ALSA plug plugin so format/rate conversion to float32 48kHz works.
                 found.push_back("plug:'" + pcm_name + "'");
             }
         }
@@ -66,17 +65,41 @@ std::string AlsaAudioSource::description() const {
     return "alsa (" + requested_device_ + ")";
 }
 
+uint32_t AlsaAudioSource::active_sample_rate() const noexcept {
+#ifdef BTAI_HAVE_ALSA
+    return sample_rate_;
+#else
+    return 48000u;
+#endif
+}
+
+uint32_t AlsaAudioSource::active_period_frames() const noexcept {
+#ifdef BTAI_HAVE_ALSA
+    return period_frames_;
+#else
+    return 256u;
+#endif
+}
+
+bool AlsaAudioSource::uses_bluealsa_watcher() const noexcept {
+    return requested_device_ == "auto" ||
+           requested_device_ == "btai_in" ||
+           requested_device_.find("bluealsa") != std::string::npos;
+}
+
 #ifdef BTAI_HAVE_ALSA
 
 bool AlsaAudioSource::try_open_device(const std::string& pcm_name,
                                       uint32_t sample_rate,
                                       uint32_t channels,
                                       uint32_t period_frames,
+                                      int& open_rc,
                                       std::string& error) {
     close();
 
     snd_pcm_t* handle = nullptr;
     int rc = snd_pcm_open(&handle, pcm_name.c_str(), SND_PCM_STREAM_CAPTURE, 0);
+    open_rc = rc;
     if (rc < 0) {
         error = "snd_pcm_open('" + pcm_name + "') failed: " + snd_strerror(rc);
         return false;
@@ -87,16 +110,21 @@ bool AlsaAudioSource::try_open_device(const std::string& pcm_name,
 
     rc = snd_pcm_hw_params_any(handle, hw);
     if (rc < 0) {
+        open_rc = rc;
         error = std::string("snd_pcm_hw_params_any failed: ") + snd_strerror(rc);
         snd_pcm_close(handle);
         return false;
     }
 
-    // Enable software resampling in ALSA plug layer (e.g. 44.1 kHz A2DP -> 48 kHz).
-    snd_pcm_hw_params_set_rate_resample(handle, hw, 1);
+    // Disable ALSA's software rate resampler so BlueALSA opens at the phone's native A2DP
+    // sample rate (e.g. 44.1 kHz or 48 kHz). This avoids ALSA pcm_rate calling sw_params()
+    // on every period (which causes BlueALSA debug spam in journald) and lets the LV2
+    // plugin's cubic Hermite resampler convert directly to the PiPedal host rate in one pass.
+    snd_pcm_hw_params_set_rate_resample(handle, hw, 0);
 
     rc = snd_pcm_hw_params_set_access(handle, hw, SND_PCM_ACCESS_RW_INTERLEAVED);
     if (rc < 0) {
+        open_rc = rc;
         error = std::string("Failed to set interleaved access: ") + snd_strerror(rc);
         snd_pcm_close(handle);
         return false;
@@ -104,6 +132,7 @@ bool AlsaAudioSource::try_open_device(const std::string& pcm_name,
 
     rc = snd_pcm_hw_params_set_format(handle, hw, SND_PCM_FORMAT_FLOAT_LE);
     if (rc < 0) {
+        open_rc = rc;
         error = std::string("Failed to set FLOAT_LE format (ensure ALSA 'plug' wrapper is used): ") +
                 snd_strerror(rc);
         snd_pcm_close(handle);
@@ -112,6 +141,7 @@ bool AlsaAudioSource::try_open_device(const std::string& pcm_name,
 
     rc = snd_pcm_hw_params_set_channels(handle, hw, channels);
     if (rc < 0) {
+        open_rc = rc;
         error = std::string("Failed to set channels: ") + snd_strerror(rc);
         snd_pcm_close(handle);
         return false;
@@ -120,26 +150,25 @@ bool AlsaAudioSource::try_open_device(const std::string& pcm_name,
     unsigned int actual_rate = sample_rate;
     rc = snd_pcm_hw_params_set_rate_near(handle, hw, &actual_rate, nullptr);
     if (rc < 0) {
+        open_rc = rc;
         error = std::string("Failed to set sample rate: ") + snd_strerror(rc);
         snd_pcm_close(handle);
         return false;
-    }
-    if (actual_rate != sample_rate) {
-        std::cerr << "[bt-audio-daemon] Warning: requested " << sample_rate
-                  << " Hz, ALSA negotiated " << actual_rate << " Hz on " << pcm_name << "\n";
     }
 
     snd_pcm_uframes_t period = period_frames;
     rc = snd_pcm_hw_params_set_period_size_near(handle, hw, &period, nullptr);
     if (rc < 0) {
+        open_rc = rc;
         error = std::string("Failed to set period size: ") + snd_strerror(rc);
         snd_pcm_close(handle);
         return false;
     }
 
-    snd_pcm_uframes_t buffer_size = period * 4u;
+    snd_pcm_uframes_t buffer_size = std::max<snd_pcm_uframes_t>(period * 4u, 4096u);
     rc = snd_pcm_hw_params_set_buffer_size_near(handle, hw, &buffer_size);
     if (rc < 0) {
+        open_rc = rc;
         error = std::string("Failed to set buffer size: ") + snd_strerror(rc);
         snd_pcm_close(handle);
         return false;
@@ -147,6 +176,7 @@ bool AlsaAudioSource::try_open_device(const std::string& pcm_name,
 
     rc = snd_pcm_hw_params(handle, hw);
     if (rc < 0) {
+        open_rc = rc;
         error = std::string("snd_pcm_hw_params failed: ") + snd_strerror(rc);
         snd_pcm_close(handle);
         return false;
@@ -154,6 +184,7 @@ bool AlsaAudioSource::try_open_device(const std::string& pcm_name,
 
     rc = snd_pcm_prepare(handle);
     if (rc < 0) {
+        open_rc = rc;
         error = std::string("snd_pcm_prepare failed: ") + snd_strerror(rc);
         snd_pcm_close(handle);
         return false;
@@ -161,6 +192,7 @@ bool AlsaAudioSource::try_open_device(const std::string& pcm_name,
 
     rc = snd_pcm_start(handle);
     if (rc < 0) {
+        open_rc = rc;
         error = std::string("snd_pcm_start failed: ") + snd_strerror(rc);
         snd_pcm_close(handle);
         return false;
@@ -179,32 +211,63 @@ bool AlsaAudioSource::open(uint32_t sample_rate,
                            uint32_t period_frames,
                            std::string& error) {
     snd_lib_error_set_handler(silent_alsa_error_handler);
+    waiting_for_bluealsa_device_ = false;
 
+    // Avoid touching ALSA / BlueALSA PCM plugin at all when no Bluetooth A2DP device is connected.
+    // This completely prevents libasound_module_pcm_bluealsa.so from spamming journald.
+    if (uses_bluealsa_watcher() && watcher_.init()) {
+        if (!watcher_.has_a2dp_sink_source()) {
+            waiting_for_bluealsa_device_ = true;
+            error = "No Bluetooth A2DP device connected";
+            return false;
+        }
+    }
+
+    int open_rc = 0;
     if (requested_device_ != "auto") {
-        return try_open_device(requested_device_, sample_rate, channels, period_frames, error);
+        return try_open_device(requested_device_, sample_rate, channels, period_frames, open_rc, error);
     }
 
     // Auto discovery priority:
-    //   1. Configured named PCM "btai_in" (from deploy/asound.conf.btai)
-    //   2. Direct BlueALSA wildcard A2DP capture wrapped in ALSA plug
-    //   3. Dynamic scan of currently connected BlueALSA A2DP capture hints
-    std::vector<std::string> candidates = {
-        "btai_in",
+    //   1. Configured named PCM "btai_in" (from /etc/alsa/conf.d/99-btai-bluealsa.conf)
+    //   2. Only if "btai_in" is not defined (-ENOENT), fall back to direct wildcard or ALSA hints.
+    std::string last_error;
+    if (try_open_device("btai_in", sample_rate, channels, period_frames, open_rc, last_error)) {
+        return true;
+    }
+
+    // If btai_in exists and reached BlueALSA (-ENODEV / -EBUSY), don't hammer BlueALSA
+    // with duplicate wildcard open attempts in the same cycle.
+    if (open_rc != -ENOENT) {
+        error = last_error;
+        return false;
+    }
+
+    std::vector<std::string> fallbacks = {
         "plug:'bluealsa:DEV=00:00:00:00:00:00,PROFILE=a2dp'",
     };
-
     auto discovered = discover_bluealsa_a2dp_pcms();
-    candidates.insert(candidates.end(), discovered.begin(), discovered.end());
+    fallbacks.insert(fallbacks.end(), discovered.begin(), discovered.end());
 
-    std::string last_error;
-    for (const auto& candidate : candidates) {
-        if (try_open_device(candidate, sample_rate, channels, period_frames, last_error)) {
+    for (const auto& candidate : fallbacks) {
+        if (try_open_device(candidate, sample_rate, channels, period_frames, open_rc, last_error)) {
             return true;
         }
     }
 
     error = last_error.empty() ? "No active BlueALSA A2DP capture device found" : last_error;
     return false;
+}
+
+WaitResult AlsaAudioSource::wait_for_available(uint32_t timeout_ms) {
+    if (!waiting_for_bluealsa_device_ || !watcher_.is_available()) {
+        return WaitResult::NotSupported;
+    }
+    if (watcher_.wait_for_device_event(timeout_ms)) {
+        waiting_for_bluealsa_device_ = false;
+        return WaitResult::ReadyToRetry;
+    }
+    return WaitResult::StillWaiting;
 }
 
 void AlsaAudioSource::close() noexcept {
@@ -296,7 +359,8 @@ ReadStatus AlsaAudioSource::read_frames(float* interleaved_out, std::size_t max_
 
 #else
 
-bool AlsaAudioSource::try_open_device(const std::string&, uint32_t, uint32_t, uint32_t, std::string& error) {
+bool AlsaAudioSource::try_open_device(const std::string&, uint32_t, uint32_t, uint32_t, int& open_rc, std::string& error) {
+    open_rc = -ENOSYS;
     error = "ALSA support was not compiled in (Linux libasound2-dev required)";
     return false;
 }
@@ -304,6 +368,10 @@ bool AlsaAudioSource::try_open_device(const std::string&, uint32_t, uint32_t, ui
 bool AlsaAudioSource::open(uint32_t, uint32_t, uint32_t, std::string& error) {
     error = "ALSA support is not available on this platform. Use --source tone for local testing.";
     return false;
+}
+
+WaitResult AlsaAudioSource::wait_for_available(uint32_t) {
+    return WaitResult::NotSupported;
 }
 
 void AlsaAudioSource::close() noexcept {}

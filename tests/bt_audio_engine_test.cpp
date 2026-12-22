@@ -35,13 +35,13 @@ void test_mix_gain_and_inf_mute() {
     btai::ShmRingBuffer ring;
     require(ring.create_local_for_test(48000, 2, 16384).ok, "create ring");
 
-    // Pre-fill 4096 frames with constant L=+0.5, R=-0.5.
-    std::vector<float> bt_in(4096 * 2);
-    for (std::size_t i = 0; i < 4096; ++i) {
+    // Pre-fill 8192 frames (> 120 ms = 5760 prefill) with constant L=+0.5, R=-0.5.
+    std::vector<float> bt_in(8192 * 2);
+    for (std::size_t i = 0; i < 8192; ++i) {
         bt_in[i * 2] = 0.5f;
         bt_in[i * 2 + 1] = -0.5f;
     }
-    require(ring.write_interleaved(bt_in.data(), 4096) == 4096, "prefill write");
+    require(ring.write_interleaved(bt_in.data(), 8192) == 8192, "prefill write");
 
     btai::BtAudioEngine engine(48000.0);
     // Do NOT skip_to_latest here so we start with 4096 buffered frames (> 1920 prefill).
@@ -77,9 +77,9 @@ void test_smooth_fadeout_on_underrun() {
     btai::ShmRingBuffer ring;
     require(ring.create_local_for_test(48000, 2, 16384).ok, "create ring underrun");
 
-    // Write 2100 frames of constant 0.8 -> enough to start playing, then run dry.
-    std::vector<float> bt_in(2100 * 2, 0.8f);
-    require(ring.write_interleaved(bt_in.data(), 2100) == 2100, "write 2100");
+    // Write 6000 frames of constant 0.8 -> enough to exceed ~120 ms (5760) prefill, then run dry.
+    std::vector<float> bt_in(6000 * 2, 0.8f);
+    require(ring.write_interleaved(bt_in.data(), 6000) == 6000, "write 6000");
 
     btai::BtAudioEngine engine(48000.0);
     std::vector<float> zeros(256, 0.0f);
@@ -91,7 +91,7 @@ void test_smooth_fadeout_on_underrun() {
     float max_step = 0.0f;
     bool saw_playing = false;
 
-    for (int block = 0; block < 14; ++block) {
+    for (int block = 0; block < 30; ++block) {
         engine.process(&ring, zeros.data(), zeros.data(), out_l.data(), out_r.data(), 256, 0.0f, hb + 1000);
         if (engine.is_playing()) {
             saw_playing = true;
@@ -109,19 +109,20 @@ void test_smooth_fadeout_on_underrun() {
     require(max_step < 0.02f, "no click/discontinuity during fade-in or fade-out");
 }
 
-void run_drift_simulation(double drift_ppm, double host_rate, double duration_sec) {
+void run_drift_simulation(double drift_ppm, uint32_t shm_rate, double host_rate, double duration_sec) {
     btai::ShmRingBuffer ring;
-    require(ring.create_local_for_test(48000, 2, 16384).ok, "create ring drift");
+    require(ring.create_local_for_test(shm_rate, 2, 16384).ok, "create ring drift");
 
     btai::BtAudioEngine engine(host_rate);
 
     constexpr uint32_t kHostBlock = 128;
-    const double src_rate = 48000.0 * (1.0 + drift_ppm * 1e-6);
+    const double src_rate = static_cast<double>(shm_rate) * (1.0 + drift_ppm * 1e-6);
     const int total_blocks = static_cast<int>((duration_sec * host_rate) / kHostBlock);
 
-    // Pre-fill 1920 frames (40 ms).
-    std::vector<float> init_frames(1920 * 2, 0.25f);
-    ring.write_interleaved(init_frames.data(), 1920);
+    // Pre-fill 120 ms at shm_rate.
+    const std::size_t target = static_cast<std::size_t>(0.120 * shm_rate);
+    std::vector<float> init_frames(target * 2, 0.25f);
+    ring.write_interleaved(init_frames.data(), target);
     engine.sync_on_activate(ring);
 
     std::vector<float> prod_buf(512 * 2, 0.25f);
@@ -154,8 +155,8 @@ void run_drift_simulation(double drift_ppm, double host_rate, double duration_se
     require(ring.header()->underrun_count.load() == 0, "drift sim zero underruns");
 
     const std::size_t final_fill = ring.readable_frames() + engine.staged_frames();
-    // Target is 1920 frames; should stay tightly bounded around 1920 (+/- 600 frames = +/- 12.5 ms).
-    require(final_fill > 1200 && final_fill < 2700, "drift sim kept buffer centered near target");
+    // Target is 40 ms at shm_rate; should stay tightly bounded around target (+/- 15 ms).
+    require(final_fill > target - 720 && final_fill < target + 720, "drift sim kept buffer centered near target");
 }
 
 } // namespace
@@ -170,14 +171,17 @@ int main() {
     test_smooth_fadeout_on_underrun();
     std::cout << "[PASS] test_smooth_fadeout_on_underrun\n";
 
-    run_drift_simulation(+200.0, 48000.0, 120.0);
+    run_drift_simulation(+200.0, 48000, 48000.0, 120.0);
     std::cout << "[PASS] drift_simulation (+200 ppm @ 48 kHz for 120s: 0 xruns)\n";
 
-    run_drift_simulation(-200.0, 48000.0, 120.0);
+    run_drift_simulation(-200.0, 48000, 48000.0, 120.0);
     std::cout << "[PASS] drift_simulation (-200 ppm @ 48 kHz for 120s: 0 xruns)\n";
 
-    run_drift_simulation(0.0, 44100.0, 30.0);
-    std::cout << "[PASS] cross_rate_resampling (48 kHz SHM -> 44.1 kHz host for 30s: 0 xruns)\n";
+    run_drift_simulation(0.0, 44100, 48000.0, 60.0);
+    std::cout << "[PASS] cross_rate_resampling (44.1 kHz BT -> 48 kHz PiPedal for 60s: 0 xruns)\n";
+
+    run_drift_simulation(0.0, 48000, 44100.0, 30.0);
+    std::cout << "[PASS] cross_rate_resampling (48 kHz BT -> 44.1 kHz host for 30s: 0 xruns)\n";
 
     std::cout << "All BtAudioEngine tests passed!\n";
     return 0;

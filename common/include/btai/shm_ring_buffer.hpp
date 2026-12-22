@@ -131,7 +131,6 @@ public:
             const bool valid_existing =
                 hdr->magic.load(std::memory_order_acquire) == kShmMagic &&
                 hdr->version == kShmVersion &&
-                hdr->sample_rate == sample_rate &&
                 hdr->channels == channels &&
                 hdr->capacity_frames == capacity_frames &&
                 hdr->capacity_mask == (capacity_frames - 1u);
@@ -144,7 +143,7 @@ public:
             std::memset(base_, 0, expected_bytes);
             auto* initialized = new (base_) ShmRingBufferHeader();
             initialized->version = kShmVersion;
-            initialized->sample_rate = sample_rate;
+            initialized->sample_rate.store(sample_rate, std::memory_order_relaxed);
             initialized->channels = channels;
             initialized->capacity_frames = capacity_frames;
             initialized->capacity_mask = capacity_frames - 1u;
@@ -225,7 +224,7 @@ public:
         if (!is_power_of_two(hdr->capacity_frames) ||
             hdr->capacity_mask != (hdr->capacity_frames - 1u) ||
             hdr->channels == 0 ||
-            hdr->sample_rate == 0) {
+            hdr->sample_rate.load(std::memory_order_acquire) == 0) {
             close();
             return ShmResult::failure("Corrupt SHM header metadata");
         }
@@ -255,7 +254,7 @@ public:
 
         auto* hdr = new (base_) ShmRingBufferHeader();
         hdr->version = kShmVersion;
-        hdr->sample_rate = sample_rate;
+        hdr->sample_rate.store(sample_rate, std::memory_order_relaxed);
         hdr->channels = channels;
         hdr->capacity_frames = capacity_frames;
         hdr->capacity_mask = capacity_frames - 1u;
@@ -306,7 +305,14 @@ public:
         return reinterpret_cast<const float*>(base_ + sizeof(ShmRingBufferHeader));
     }
 
-    uint32_t sample_rate() const noexcept { return header()->sample_rate; }
+    uint32_t sample_rate() const noexcept {
+        return header()->sample_rate.load(std::memory_order_acquire);
+    }
+    void set_sample_rate(uint32_t rate) noexcept {
+        if (rate != 0u) {
+            header()->sample_rate.store(rate, std::memory_order_release);
+        }
+    }
     uint32_t channels() const noexcept { return header()->channels; }
     uint32_t capacity_frames() const noexcept { return header()->capacity_frames; }
 

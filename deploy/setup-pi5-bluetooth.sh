@@ -30,6 +30,7 @@ apt-get install -y \
     bluez-alsa-utils \
     libasound2-plugin-bluez \
     libasound2-dev \
+    libsystemd-dev \
     lv2-dev \
     pkg-config \
     cmake \

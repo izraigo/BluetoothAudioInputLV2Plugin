@@ -5,7 +5,8 @@ Wants=bluetooth.service bluealsa.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/bt-audio-daemon --source alsa --device auto --shm-name /bt_audio_input_shm --rate 48000 --channels 2 --capacity 16384 --period 256 --stats-interval 30
+ExecStart=/usr/local/bin/bt-audio-daemon --source alsa --device auto --shm-name /bt_audio_input_shm --rate 48000 --channels 2 --capacity 32768 --period 256 --stats-interval 30
+Nice=-10
 Restart=always
 RestartSec=2
 UMask=0000

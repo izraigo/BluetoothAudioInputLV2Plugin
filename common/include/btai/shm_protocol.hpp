@@ -13,8 +13,8 @@ inline constexpr uint32_t kShmVersion = 1u;
 
 inline constexpr uint32_t kDefaultSampleRate = 48000u;
 inline constexpr uint32_t kDefaultChannels = 2u;
-// 16384 frames @ 48 kHz = ~341.3 ms of stereo float32 audio (128 KiB)
-inline constexpr uint32_t kDefaultCapacityFrames = 16384u;
+// 32768 frames @ 44.1 kHz = ~743 ms (~683 ms @ 48 kHz) of stereo float32 audio (256 KiB)
+inline constexpr uint32_t kDefaultCapacityFrames = 32768u;
 inline constexpr std::size_t kCacheLineSize = 64u;
 
 static_assert(std::atomic<uint32_t>::is_always_lock_free,

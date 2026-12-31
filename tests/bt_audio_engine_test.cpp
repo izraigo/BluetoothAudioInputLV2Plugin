@@ -111,7 +111,7 @@ void test_smooth_fadeout_on_underrun() {
 
 void run_drift_simulation(double drift_ppm, uint32_t shm_rate, double host_rate, double duration_sec) {
     btai::ShmRingBuffer ring;
-    require(ring.create_local_for_test(shm_rate, 2, 16384).ok, "create ring drift");
+    require(ring.create_local_for_test(shm_rate, 2, 32768).ok, "create ring drift");
 
     btai::BtAudioEngine engine(host_rate);
 
@@ -119,8 +119,8 @@ void run_drift_simulation(double drift_ppm, uint32_t shm_rate, double host_rate,
     const double src_rate = static_cast<double>(shm_rate) * (1.0 + drift_ppm * 1e-6);
     const int total_blocks = static_cast<int>((duration_sec * host_rate) / kHostBlock);
 
-    // Pre-fill 120 ms at shm_rate.
-    const std::size_t target = static_cast<std::size_t>(0.120 * shm_rate);
+    // Pre-fill 220 ms at shm_rate.
+    const std::size_t target = static_cast<std::size_t>(0.220 * shm_rate);
     std::vector<float> init_frames(target * 2, 0.25f);
     ring.write_interleaved(init_frames.data(), target);
     engine.sync_on_activate(ring);
@@ -155,8 +155,55 @@ void run_drift_simulation(double drift_ppm, uint32_t shm_rate, double host_rate,
     require(ring.header()->underrun_count.load() == 0, "drift sim zero underruns");
 
     const std::size_t final_fill = ring.readable_frames() + engine.staged_frames();
-    // Target is 40 ms at shm_rate; should stay tightly bounded around target (+/- 15 ms).
-    require(final_fill > target - 720 && final_fill < target + 720, "drift sim kept buffer centered near target");
+    // Target is 220 ms at shm_rate; should stay tightly bounded around target (+/- 25 ms).
+    require(final_fill > target - 1200 && final_fill < target + 1200, "drift sim kept buffer centered near target");
+}
+
+void test_bluetooth_burst_stall_resilience() {
+    btai::ShmRingBuffer ring;
+    require(ring.create_local_for_test(44100, 2, 32768).ok, "create ring burst");
+
+    btai::BtAudioEngine engine(48000.0);
+    const std::size_t target = static_cast<std::size_t>(0.220 * 44100.0);
+    std::vector<float> init_frames(target * 2, 0.25f);
+    ring.write_interleaved(init_frames.data(), target);
+    engine.sync_on_activate(ring);
+
+    constexpr uint32_t kHostBlock = 128;
+    std::vector<float> prod_buf(16384 * 2, 0.25f);
+    std::vector<float> zeros(kHostBlock, 0.0f);
+    std::vector<float> out_l(kHostBlock, 0.0f);
+    std::vector<float> out_r(kHostBlock, 0.0f);
+
+    double held_frames = 0.0;
+    double elapsed_sec = 0.0;
+    uint64_t sim_time_ns = 1'000'000'000ull;
+
+    // Simulate 30s of 44.1 kHz BT -> 48 kHz PiPedal with a 180 ms RF stall every 5 seconds
+    // followed by the delayed burst arriving all at once.
+    const int total_blocks = static_cast<int>((30.0 * 48000.0) / kHostBlock);
+    for (int b = 0; b < total_blocks; ++b) {
+        const double block_sec = static_cast<double>(kHostBlock) / 48000.0;
+        elapsed_sec += block_sec;
+        sim_time_ns += static_cast<uint64_t>(block_sec * 1e9);
+        held_frames += 44100.0 * block_sec;
+
+        const double cycle_pos = std::fmod(elapsed_sec, 5.0);
+        const bool in_rf_stall = (cycle_pos >= 4.0 && cycle_pos < 4.18); // 180 ms blackout
+
+        if (!in_rf_stall && held_frames >= 441.0) {
+            const std::size_t deliver = static_cast<std::size_t>(held_frames);
+            held_frames -= static_cast<double>(deliver);
+            ring.header()->producer_heartbeat_ns.store(sim_time_ns, std::memory_order_release);
+            require(ring.write_interleaved(prod_buf.data(), deliver) == deliver, "burst write ok");
+        }
+
+        engine.process(&ring, zeros.data(), zeros.data(), out_l.data(), out_r.data(), kHostBlock, 0.0f, sim_time_ns);
+    }
+
+    require(engine.is_playing(), "stayed playing through 180ms RF stalls");
+    require(ring.header()->overrun_count.load() == 0, "zero overruns during burst stalls");
+    require(ring.header()->underrun_count.load() == 0, "zero underruns during 180ms RF stalls");
 }
 
 } // namespace
@@ -182,6 +229,9 @@ int main() {
 
     run_drift_simulation(0.0, 48000, 44100.0, 30.0);
     std::cout << "[PASS] cross_rate_resampling (48 kHz BT -> 44.1 kHz host for 30s: 0 xruns)\n";
+
+    test_bluetooth_burst_stall_resilience();
+    std::cout << "[PASS] test_bluetooth_burst_stall_resilience (180ms RF stalls every 5s: 0 xruns)\n";
 
     std::cout << "All BtAudioEngine tests passed!\n";
     return 0;

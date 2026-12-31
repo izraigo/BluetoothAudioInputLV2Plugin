@@ -59,7 +59,7 @@ public:
         reset();
         if (ring.is_open()) {
             const double src_rate = static_cast<double>(ring.sample_rate());
-            const std::size_t target = target_fill_frames(src_rate);
+            const std::size_t target = target_fill_frames(src_rate, ring.capacity_frames());
             ring.skip_to_latest(target);
             last_epoch_ = ring.header()->producer_epoch.load(std::memory_order_acquire);
             resync_needed_ = false;
@@ -106,7 +106,7 @@ public:
 
         const auto* hdr = ring->header();
         const double src_rate = static_cast<double>(ring->sample_rate());
-        const std::size_t target_fill = target_fill_frames(src_rate);
+        const std::size_t target_fill = target_fill_frames(src_rate, hdr->capacity_frames);
         const std::size_t max_fill = max_fill_frames(src_rate, hdr->capacity_frames);
 
         const uint64_t epoch = hdr->producer_epoch.load(std::memory_order_acquire);
@@ -248,15 +248,18 @@ private:
 
     static constexpr std::size_t kStageCapacityFrames = 256;
 
-    static std::size_t target_fill_frames(double src_rate) noexcept {
-        // ~120 ms target jitter buffer (~5292 frames @ 44.1 kHz): phones batch Bluetooth A2DP
-        // packets in 40-80 ms radio bursts for power saving. 120 ms absorbs burst jitter cleanly
-        // with zero underruns while guitar passthrough remains 0 ms latency.
-        return static_cast<std::size_t>(std::max(256.0, 0.120 * src_rate));
+    static std::size_t target_fill_frames(double src_rate, uint32_t ring_capacity) noexcept {
+        // ~220 ms target jitter buffer (~9702 frames @ 44.1 kHz, clamped to ring_capacity / 3):
+        // Apple/Android A2DP power-saving bursts and occasional RF retransmissions can stall
+        // packet delivery for 100-180 ms. 220 ms absorbs these cleanly with zero underruns
+        // while guitar passthrough remains 0 ms latency.
+        const std::size_t desired = static_cast<std::size_t>(std::max(256.0, 0.220 * src_rate));
+        const std::size_t cap_limit = (ring_capacity >= 1024u) ? (ring_capacity / 3u) : (ring_capacity / 2u);
+        return std::min(desired, cap_limit);
     }
 
     static std::size_t max_fill_frames(double src_rate, uint32_t ring_capacity) noexcept {
-        const std::size_t desired_max = static_cast<std::size_t>(0.280 * src_rate);
+        const std::size_t desired_max = static_cast<std::size_t>(0.550 * src_rate);
         const std::size_t cap_limit = (ring_capacity > 512u) ? (ring_capacity * 3u) / 4u : ring_capacity;
         return std::min(desired_max, cap_limit);
     }
